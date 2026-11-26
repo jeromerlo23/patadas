@@ -1,0 +1,1119 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#1b2236">
+<title>Patadas a los Palos</title>
+<style>
+  /* ---------- Estilos de la página ---------- */
+  html, body {
+    margin: 0; height: 100%; background: #000; overflow: hidden;
+    overscroll-behavior: none;
+  }
+  body {
+    position: fixed; inset: 0;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    -webkit-user-select: none; user-select: none;
+    -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+  }
+  /* El lienzo donde se dibuja todo el juego */
+  canvas { display: block; touch-action: none; }
+
+  /* Botones de arriba (Repetir, Otro tiro, Configuración) */
+  #barra-superior {
+    position: fixed;
+    top: calc(env(safe-area-inset-top) + 8px);
+    left: calc(env(safe-area-inset-left) + 8px);
+    right: calc(env(safe-area-inset-right) + 8px);
+    display: flex; justify-content: space-between; pointer-events: none;
+  }
+  #barra-superior .grupo { display: flex; gap: 6px; }
+  #barra-superior button, .caja button {
+    pointer-events: auto;
+    background: rgba(0,0,0,0.5); color: #fff;
+    border: 1px solid rgba(255,255,255,0.25); border-radius: 10px;
+    padding: 8px 12px; font-size: 14px; font-weight: 600; font-family: inherit;
+    cursor: pointer;
+  }
+  #barra-superior button:active { background: rgba(255,255,255,0.25); }
+
+  /* Panel de configuración */
+  #panel {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.6);
+    display: flex; align-items: center; justify-content: center;
+    touch-action: pan-y;
+  }
+  #panel.oculto, .oculto { display: none !important; }
+  .caja {
+    background: #1d2533; color: #fff; border-radius: 14px;
+    width: min(92vw, 420px); max-height: 86vh; overflow-y: auto;
+    padding: 16px; box-sizing: border-box;
+  }
+  .caja h2 { margin: 0 0 4px; font-size: 20px; }
+  .caja p.nota { margin: 0 0 12px; font-size: 13px; opacity: 0.7; }
+  .fila { display: block; margin: 12px 0; font-size: 14px; }
+  .fila .titulo { display: flex; justify-content: space-between; margin-bottom: 4px; }
+  .fila .valor { font-weight: 700; color: #ffd84a; }
+  .fila input[type=range] { width: 100%; }
+  .fila.check { display: flex; align-items: center; gap: 10px; }
+  .fila.check input { width: 22px; height: 22px; }
+  .botones { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .caja button { background: #2f3b52; }
+  .caja button.principal { background: #2e8b57; }
+  #txtValores {
+    width: 100%; height: 160px; margin-top: 10px; box-sizing: border-box;
+    background: #0e131c; color: #9fe49f; border: none; border-radius: 8px;
+    font-family: monospace; font-size: 12px; padding: 8px;
+  }
+  /* Sonda invisible para leer las zonas seguras del iPhone (notch, barra de abajo) */
+  #sonda {
+    position: fixed; top: 0; left: 0; visibility: hidden; pointer-events: none;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right)
+             env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+</style>
+</head>
+<body>
+
+<canvas id="lienzo"></canvas>
+
+<div id="barra-superior">
+  <div class="grupo">
+    <button id="btnRepetir" title="Repetir el mismo tiro">↻ Repetir</button>
+    <button id="btnOtro" title="Tiro nuevo al azar">⏭ Otro tiro</button>
+  </div>
+  <div class="grupo">
+    <button id="btnConfig" title="Configuración">⚙</button>
+  </div>
+</div>
+
+<div id="panel" class="oculto">
+  <div class="caja">
+    <h2>Configuración</h2>
+    <p class="nota">Los cambios se aplican al instante. Al recargar la página vuelven los valores del código.</p>
+    <div id="ajustes"></div>
+    <div class="botones">
+      <button id="btnCerrar" class="principal">Listo</button>
+      <button id="btnRestaurar">Valores originales</button>
+      <button id="btnVerValores">Ver valores</button>
+    </div>
+    <textarea id="txtValores" class="oculto" readonly></textarea>
+  </div>
+</div>
+
+<div id="sonda"></div>
+
+<script>
+"use strict";
+
+/* =====================================================================
+   1. CONFIGURACIÓN — todos los números para ajustar cómo se siente
+   ===================================================================== */
+const CONFIG = {
+  // --- Barra de potencia ---
+  velocidadBarra: 0.7,        // idas y vueltas completas por segundo (más alto = más difícil)
+  zonaRoja: 0.15,             // parte de arriba de la barra que es "exceso" (0.15 = el 15% superior)
+  desvioExceso: 7,            // grados máximos de desvío al azar si frenás en la zona roja
+  ayudaPotencia: true,        // mostrar la rayita con la potencia sugerida
+
+  // --- Patada ---
+  velocidadMin: 10,           // velocidad de la pelota con potencia 0 (metros por segundo)
+  velocidadMax: 30,           // velocidad con potencia al máximo
+  anguloElevacion: 32,        // ángulo hacia arriba con el que sale la pelota (grados)
+  sensibilidadDireccion: 1,   // 1 = apunta donde deslizás; menos de 1 = más "suave"
+  sensibilidadComba: 3,       // cuánto se curva la pelota con un deslizamiento bien curvo
+  combaZonaMuerta: 0.04,      // curvas más chicas que esto se ignoran (para que no haya comba sin querer)
+  combaMaxima: 0.5,           // a partir de esta curvatura ya no se curva más
+
+  // --- Mundo ---
+  gravedad: 9.8,              // qué tan rápido cae la pelota
+  efectoViento: 0.15,         // cuánto empuja el viento a la pelota
+  vientoMaxKmh: 30,           // viento máximo en el modo prueba
+
+  // --- Modo prueba: rango de tiros al azar ---
+  distanciaMin: 15,           // metros desde la línea de los palos
+  distanciaMax: 48,
+  lateralMax: 25,             // metros hacia el costado (tiros esquinados)
+
+  // --- Cámara ---
+  giroCamara: 0.6,            // 0 = mira siempre derecho; 1 = mira directo a los palos
+  alturaCamara: 1.6,          // altura de los "ojos" del pateador (metros)
+  distanciaCamara: 4,         // metros detrás de la pelota
+};
+
+// Copia de los valores originales (para el botón "Valores originales")
+const CONFIG_ORIGINAL = JSON.parse(JSON.stringify(CONFIG));
+
+// Medidas fijas de la cancha (en metros). El centro de los palos está en x=0, z=0.
+const MEDIDAS = {
+  anchoPalos: 5.6,        // distancia entre los dos palos
+  alturaTravesano: 3,     // altura del travesaño
+  alturaPalos: 16,        // altura de los palos
+  radioPelota: 0.15,
+  alturaTee: 0.32,        // altura del centro de la pelota sobre el tee
+  anchoCancha: 70,        // de lateral a lateral
+  fondoInGoal: 12,        // metros detrás de los palos hasta la línea de pelota muerta
+};
+
+/* =====================================================================
+   2. MODOS DE JUEGO
+   Cada modo dice: qué tiro viene después y qué hacer al terminar una patada.
+   Para agregar el torneo: completar MODOS.torneo y elegirlo en MODO_ACTUAL.
+   ===================================================================== */
+
+// Ejemplo de niveles para el futuro modo torneo (todavía no se usa)
+const NIVELES_TORNEO = [
+  { nombre: "Nivel 1 - Entrenamiento", aciertosNecesarios: 2, tiros: [
+    { distancia: 15, lateral: 0,  vientoKmh: 0,  vientoAngulo: 0 },
+    { distancia: 20, lateral: 5,  vientoKmh: 5,  vientoAngulo: 1.6 },
+    { distancia: 22, lateral: -8, vientoKmh: 8,  vientoAngulo: -1.6 },
+  ]},
+  { nombre: "Nivel 2 - Ventoso", aciertosNecesarios: 2, tiros: [
+    { distancia: 30, lateral: 10,  vientoKmh: 15, vientoAngulo: 1.6 },
+    { distancia: 32, lateral: -15, vientoKmh: 20, vientoAngulo: 3.1 },
+    { distancia: 35, lateral: 0,   vientoKmh: 25, vientoAngulo: -1.6 },
+  ]},
+];
+
+const MODOS = {
+  // Modo prueba (temporal): tiros al azar, sin fin
+  prueba: {
+    nombre: "PRUEBA",
+    iniciar() { juego.stats = { intentos: 0, aciertos: 0 }; },
+    siguienteTiro() { return tiroAlAzar(); },
+    alTerminarPatada(resultado) {
+      if (RESULTADOS[resultado].valido) juego.stats.aciertos++;
+    },
+  },
+
+  // Modo torneo (PARA DESPUÉS): recorre NIVELES_TORNEO en orden
+  torneo: {
+    nombre: "TORNEO",
+    nivel: 0, indice: 0, aciertosNivel: 0,
+    iniciar() { this.nivel = 0; this.indice = 0; this.aciertosNivel = 0; juego.stats = { intentos: 0, aciertos: 0 }; },
+    siguienteTiro() {
+      const nivel = NIVELES_TORNEO[this.nivel];
+      return nivel.tiros[this.indice % nivel.tiros.length];
+    },
+    alTerminarPatada(resultado) {
+      if (RESULTADOS[resultado].valido) { juego.stats.aciertos++; this.aciertosNivel++; }
+      this.indice++;
+      // Acá iría la lógica de pasar de nivel, perder, mostrar pantallas, etc.
+    },
+  },
+};
+
+let MODO_ACTUAL = MODOS.prueba;
+
+// Textos y colores de cada resultado posible
+const RESULTADOS = {
+  adentro:   { texto: "¡ADENTRO!",               color: "#3ee06a", valido: true },
+  corta:     { texto: "Corta",                   color: "#ff5a4e", valido: false },
+  izquierda: { texto: "Afuera por la izquierda", color: "#ff5a4e", valido: false },
+  derecha:   { texto: "Afuera por la derecha",   color: "#ff5a4e", valido: false },
+  palo:      { texto: "Pegó en el palo",         color: "#ffb02e", valido: false },
+};
+
+/* =====================================================================
+   3. ESTADO DEL JUEGO
+   Estados: "potencia" → "apuntar" → "vuelo" → "resultado"
+   ===================================================================== */
+const juego = {
+  estado: "potencia",
+  tiro: null,               // { distancia, lateral, vientoKmh, vientoAngulo }
+  pelota: null,             // posición y velocidad de la pelota
+  viento: { ax: 0, az: 0 }, // empuje del viento (aceleración en metros/seg²)
+  tBarra: 0,                // reloj de la barra de potencia
+  potencia: null,           // potencia elegida (0 a 1)
+  potenciaIdeal: null,      // potencia sugerida para la distancia (la rayita)
+  trazo: [],                // puntos del dedo mientras deslizás
+  arrastrando: false,
+  alfaTrazo: 0,             // para que el trazo se desvanezca
+  trayectoriaActual: [],
+  trayectoriaAnterior: [],
+  resultado: null,
+  mensaje: null,
+  aviso: null,              // mensajito de ayuda temporal
+  ultimaPatada: null,       // datos para mostrar (potencia, comba, desvío)
+  stats: { intentos: 0, aciertos: 0 },
+  acumulado: 0,
+  contador: 0,
+  pausa: false,
+};
+
+/* =====================================================================
+   4. PANTALLA, CÁMARA Y PERSPECTIVA (el "falso 3D")
+   Mundo: x = costado (derecha +), y = altura, z = hacia los palos.
+   ===================================================================== */
+const lienzo = document.getElementById("lienzo");
+const ctx = lienzo.getContext("2d");
+let W = 0, H = 0, DPR = 1;
+const seguro = { top: 0, bottom: 0, left: 0, right: 0 };  // zonas seguras del iPhone
+const pantalla = { cx: 0, horizonte: 0, f: 1, offY: 0 };   // f = "zoom" de la cámara
+const cam = { x: 0, y: 1.6, z: -4, yaw: 0, cos: 1, sin: 0 };
+const CERCA = 0.3; // lo que está más cerca que esto de la cámara no se dibuja
+
+function ajustarTamano() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  lienzo.width = Math.round(W * DPR); lienzo.height = Math.round(H * DPR);
+  lienzo.style.width = W + "px"; lienzo.style.height = H + "px";
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  const s = getComputedStyle(document.getElementById("sonda"));
+  seguro.top = parseFloat(s.paddingTop) || 0;
+  seguro.right = parseFloat(s.paddingRight) || 0;
+  seguro.bottom = parseFloat(s.paddingBottom) || 0;
+  seguro.left = parseFloat(s.paddingLeft) || 0;
+  // Zoom de la cámara: en celular vertical se abre un poco el ángulo de visión
+  pantalla.f = Math.min(H * 1.1, W * 1.7);
+  pantalla.cx = W / 2;
+  // El horizonte se ubica para que la pelota quede abajo (82% de la altura)
+  pantalla.horizonte = H * 0.82 - CONFIG.alturaCamara * pantalla.f / CONFIG.distanciaCamara;
+  if (juego.tiro) prepararCamara();
+}
+
+// Ubica la cámara detrás de la pelota, mirando en el ángulo "yaw"
+function ubicarCamara(bx, bz, yaw) {
+  cam.yaw = yaw; cam.cos = Math.cos(yaw); cam.sin = Math.sin(yaw);
+  cam.x = bx - cam.sin * CONFIG.distanciaCamara;
+  cam.z = bz - cam.cos * CONFIG.distanciaCamara;
+  cam.y = CONFIG.alturaCamara;
+}
+
+// Gira la cámara hacia los palos (solo en parte, para que en tiros
+// esquinados los palos se vean corridos), pero sin que se salgan de la pantalla.
+function prepararCamara() {
+  const bx = juego.tiro.lateral, bz = -juego.tiro.distancia;
+  const yawPalos = Math.atan2(-bx, -bz);
+  let yaw = yawPalos * CONFIG.giroCamara;
+  for (let i = 0; i < 40; i++) {
+    ubicarCamara(bx, bz, yaw);
+    const p = proyectar(0, MEDIDAS.alturaTravesano, 0);
+    if (p.zr > CERCA && Math.abs(pantalla.f * p.xr / p.zr) <= W * 0.3) break;
+    yaw += (yawPalos - yaw) * 0.15;
+  }
+  ubicarCamara(bx, bz, yaw);
+}
+
+// Pasa un punto del mundo al "espacio de la cámara"
+function proyectar(x, y, z) {
+  const dx = x - cam.x, dz = z - cam.z;
+  return { xr: dx * cam.cos - dz * cam.sin, yr: y - cam.y, zr: dx * cam.sin + dz * cam.cos };
+}
+
+// Pasa un punto de la cámara a la pantalla. Más lejos = más chico y más cerca del horizonte.
+function aPantalla(c) {
+  const e = pantalla.f / c.zr;
+  return { x: pantalla.cx + c.xr * e, y: pantalla.horizonte + pantalla.offY - c.yr * e, escala: e };
+}
+
+// Recorta un polígono para no dibujar lo que queda detrás de la cámara
+function recortarCerca(pts) {
+  const out = [];
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    const aDentro = a.zr >= CERCA, bDentro = b.zr >= CERCA;
+    if (aDentro) out.push(a);
+    if (aDentro !== bDentro) {
+      const t = (CERCA - a.zr) / (b.zr - a.zr);
+      out.push({ xr: a.xr + (b.xr - a.xr) * t, yr: a.yr + (b.yr - a.yr) * t, zr: CERCA });
+    }
+  }
+  return out;
+}
+
+// Dibuja un polígono con puntos del mundo [[x,y,z], ...]
+function poligono(puntos, color) {
+  const r = recortarCerca(puntos.map(p => proyectar(p[0], p[1], p[2])));
+  if (r.length < 3) return;
+  ctx.beginPath();
+  r.forEach((c, i) => { const s = aPantalla(c); i ? ctx.lineTo(s.x, s.y) : ctx.moveTo(s.x, s.y); });
+  ctx.closePath();
+  ctx.fillStyle = color;
+  ctx.fill();
+}
+
+// Línea pintada en el pasto (con ancho real, así se afina con la distancia)
+function lineaSuelo(x1, z1, x2, z2, ancho, color) {
+  const dx = x2 - x1, dz = z2 - z1, l = Math.hypot(dx, dz) || 1;
+  const nx = -dz / l * ancho / 2, nz = dx / l * ancho / 2;
+  poligono([[x1 + nx, 0, z1 + nz], [x2 + nx, 0, z2 + nz], [x2 - nx, 0, z2 - nz], [x1 - nx, 0, z1 - nz]], color);
+}
+
+function lineaSueloPunteada(x1, z1, x2, z2, ancho, color, largo = 2, hueco = 2) {
+  const l = Math.hypot(x2 - x1, z2 - z1);
+  for (let d = 0; d < l; d += largo + hueco) {
+    const t0 = d / l, t1 = Math.min(1, (d + largo) / l);
+    lineaSuelo(x1 + (x2 - x1) * t0, z1 + (z2 - z1) * t0, x1 + (x2 - x1) * t1, z1 + (z2 - z1) * t1, ancho, color);
+  }
+}
+
+/* =====================================================================
+   5. FÍSICA DE LA PELOTA
+   ===================================================================== */
+const SIN_VIENTO = { ax: 0, az: 0 };
+
+// Convierte potencia (0 a 1) y dirección en velocidad inicial
+function velocidadInicial(potencia, yaw) {
+  const v = CONFIG.velocidadMin + potencia * (CONFIG.velocidadMax - CONFIG.velocidadMin);
+  const elev = CONFIG.anguloElevacion * Math.PI / 180;
+  return {
+    vx: v * Math.cos(elev) * Math.sin(yaw),
+    vy: v * Math.sin(elev),
+    vz: v * Math.cos(elev) * Math.cos(yaw),
+  };
+}
+
+// Un pasito de tiempo: el viento y la comba empujan de costado, la gravedad tira para abajo
+function pasoFisica(b, dt, viento) {
+  b.vx += (viento.ax + b.combaX) * dt;
+  b.vz += (viento.az + b.combaZ) * dt;
+  b.vy -= CONFIG.gravedad * dt;
+  b.x += b.vx * dt; b.y += b.vy * dt; b.z += b.vz * dt;
+}
+
+// Convierte el viento del tiro (km/h y ángulo) en empuje
+function calcularViento(tiro) {
+  const ms = tiro.vientoKmh / 3.6; // km/h → metros por segundo
+  return {
+    ax: Math.sin(tiro.vientoAngulo) * ms * CONFIG.efectoViento,
+    az: Math.cos(tiro.vientoAngulo) * ms * CONFIG.efectoViento,
+  };
+}
+
+// ¿A qué altura pasa la pelota por la línea de los palos con esta potencia? (sin viento, derecho)
+function alturaAlCruzar(potencia) {
+  const bx = juego.tiro.lateral, bz = -juego.tiro.distancia;
+  const b = { x: bx, y: MEDIDAS.alturaTee, z: bz, combaX: 0, combaZ: 0,
+              ...velocidadInicial(potencia, Math.atan2(-bx, -bz)) };
+  for (let i = 0; i < 3000; i++) {
+    const zAnt = b.z, yAnt = b.y;
+    pasoFisica(b, 1 / 120, SIN_VIENTO);
+    if (b.z >= 0) return yAnt + (b.y - yAnt) * (0 - zAnt) / (b.z - zAnt);
+    if (b.y < 0) return -1;
+  }
+  return -1;
+}
+
+// Busca la potencia justa para pasar medio metro por encima del travesaño (la rayita)
+function calcularPotenciaNecesaria() {
+  const objetivo = MEDIDAS.alturaTravesano + 0.5;
+  if (alturaAlCruzar(1) < objetivo) return 1;
+  let bajo = 0, alto = 1;
+  for (let i = 0; i < 20; i++) {
+    const medio = (bajo + alto) / 2;
+    if (alturaAlCruzar(medio) >= objetivo) alto = medio; else bajo = medio;
+  }
+  return alto;
+}
+
+/* =====================================================================
+   6. LÓGICA DEL TIRO: preparar, patear, volar, decidir resultado
+   ===================================================================== */
+function azar(a, b) { return a + Math.random() * (b - a); }
+function limitar(v, a, b) { return Math.max(a, Math.min(b, v)); }
+function normalizarAngulo(a) { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; }
+
+function tiroAlAzar() {
+  return {
+    distancia: Math.round(azar(CONFIG.distanciaMin, CONFIG.distanciaMax)),
+    lateral: Math.round(azar(-CONFIG.lateralMax, CONFIG.lateralMax)),
+    vientoKmh: Math.random() < 0.15 ? 0 : Math.round(azar(0, CONFIG.vientoMaxKmh)),
+    vientoAngulo: azar(-Math.PI, Math.PI),
+  };
+}
+
+function empezarTiro(tiro) {
+  juego.tiro = tiro;
+  juego.pelota = {
+    x: tiro.lateral, y: MEDIDAS.alturaTee, z: -tiro.distancia,
+    vx: 0, vy: 0, vz: 0, combaX: 0, combaZ: 0,
+    giro: 0, velGiro: 0, tiempo: 0, enTee: true, tocoSuelo: false,
+  };
+  juego.estado = "potencia";
+  juego.tBarra = Math.random() * 2;
+  juego.potencia = null;
+  juego.trazo = []; juego.arrastrando = false;
+  juego.resultado = null; juego.mensaje = null;
+  juego.viento = calcularViento(tiro);
+  prepararCamara();
+  juego.potenciaIdeal = calcularPotenciaNecesaria();
+}
+
+function siguienteTiro() { empezarTiro(MODO_ACTUAL.siguienteTiro()); }
+
+// Valor actual de la flecha de potencia: sube y baja sola (0 abajo, 1 arriba)
+function potenciaBarra() {
+  const fase = (juego.tBarra * CONFIG.velocidadBarra) % 1;
+  return fase < 0.5 ? fase * 2 : 2 - fase * 2;
+}
+
+function aviso(texto) { juego.aviso = { texto, t: 2.2 }; }
+
+// Analiza el deslizamiento del dedo: dirección (hacia dónde) y curvatura (comba)
+function evaluarDeslizamiento() {
+  const tr = juego.trazo;
+  if (tr.length < 2) { juego.trazo = []; return; }
+  const S = tr[0], E = tr[tr.length - 1];
+  const dx = E.x - S.x, dy = E.y - S.y, largo = Math.hypot(dx, dy);
+  if (largo < 40 || dy > -25) {
+    aviso("Deslizá hacia arriba, hacia los palos");
+    juego.trazo = [];
+    return;
+  }
+  const pel = juego.pelota;
+
+  // --- DIRECCIÓN ---
+  // Prolongamos la línea del dedo desde la pelota hasta la altura de los palos
+  // en la pantalla, y vemos a qué punto del pasto apunta.
+  const base = posPantallaPelota();
+  const palos = aPantalla(proyectar(0, 0, 0));
+  let ty = palos.y;
+  if (ty >= base.y - 5) ty = base.y - 50;
+  const tx = base.x + dx / dy * (ty - base.y);
+  const hy = pantalla.horizonte + pantalla.offY;
+  const zr = cam.y * pantalla.f / Math.max(1, ty - hy);
+  const xr = (tx - pantalla.cx) * zr / pantalla.f;
+  const wx = cam.x + xr * cam.cos + zr * cam.sin;   // punto del mundo al que apuntás
+  const wz = cam.z - xr * cam.sin + zr * cam.cos;
+  const yawPalos = Math.atan2(-pel.x, -pel.z);
+  let dif = normalizarAngulo(Math.atan2(wx - pel.x, wz - pel.z) - yawPalos) * CONFIG.sensibilidadDireccion;
+  dif = limitar(dif, -1.2, 1.2);
+  const yaw = yawPalos + dif;
+
+  // --- COMBA ---
+  // Buscamos el punto del trazo más alejado de la línea recta inicio→fin.
+  // Si la panza del trazo queda a la izquierda, la pelota se curva a la izquierda.
+  let maxDesvio = 0;
+  for (const p of tr) {
+    const d = (dx * (p.y - S.y) - dy * (p.x - S.x)) / largo; // negativo = izquierda
+    if (Math.abs(d) > Math.abs(maxDesvio)) maxDesvio = d;
+  }
+  const curvatura = maxDesvio / largo;
+  let combaNorm = 0; // de -1 (máx. izquierda) a 1 (máx. derecha)
+  if (Math.abs(curvatura) > CONFIG.combaZonaMuerta) {
+    combaNorm = Math.sign(curvatura) * Math.min(1,
+      (Math.abs(curvatura) - CONFIG.combaZonaMuerta) / (CONFIG.combaMaxima - CONFIG.combaZonaMuerta));
+  }
+
+  juego.alfaTrazo = 1;
+  patear(yaw, combaNorm);
+}
+
+function patear(yaw, combaNorm) {
+  const p = juego.potencia;
+  // ¿Frenaste en la zona roja? → desvío al azar, más grande cuanto más arriba
+  let desvioGrados = 0;
+  if (p > 1 - CONFIG.zonaRoja) {
+    const exceso = (p - (1 - CONFIG.zonaRoja)) / CONFIG.zonaRoja; // 0 a 1
+    const signo = Math.random() < 0.5 ? -1 : 1;
+    desvioGrados = signo * azar(0.35, 1) * CONFIG.desvioExceso * (0.5 + 0.5 * exceso);
+  }
+  const yawFinal = yaw + desvioGrados * Math.PI / 180;
+
+  const b = juego.pelota;
+  Object.assign(b, velocidadInicial(p, yawFinal));
+  // La comba empuja de costado (perpendicular a la dirección de la patada)
+  const comba = combaNorm * CONFIG.sensibilidadComba;
+  b.combaX = comba * Math.cos(yawFinal);
+  b.combaZ = -comba * Math.sin(yawFinal);
+  b.enTee = false; b.tiempo = 0; b.velGiro = 9 + p * 6;
+
+  juego.ultimaPatada = { potencia: p, comba: combaNorm, desvio: desvioGrados };
+  juego.trayectoriaAnterior = juego.trayectoriaActual;
+  juego.trayectoriaActual = [{ x: b.x, y: b.y, z: b.z }];
+  juego.acumulado = 0; juego.contador = 0;
+  juego.stats.intentos++;
+  juego.estado = "vuelo";
+}
+
+function actualizarVuelo(dt) {
+  const PASO = 1 / 120;
+  juego.acumulado += dt;
+  while (juego.acumulado >= PASO && juego.estado === "vuelo") {
+    juego.acumulado -= PASO;
+    pasoVuelo(PASO);
+  }
+}
+
+function pasoVuelo(dt) {
+  const b = juego.pelota;
+  const xAnt = b.x, yAnt = b.y, zAnt = b.z;
+  pasoFisica(b, dt, b.tocoSuelo ? SIN_VIENTO : juego.viento);
+  b.tiempo += dt;
+  b.giro += dt * b.velGiro;
+
+  // ¿Cruzó la línea de los palos?
+  if (!juego.resultado && zAnt < 0 && b.z >= 0) resolverCruce(xAnt, yAnt, zAnt);
+
+  // ¿Tocó el piso?
+  if (b.y <= MEDIDAS.radioPelota && b.vy < 0) {
+    b.y = MEDIDAS.radioPelota;
+    if (!juego.resultado) definirResultado("corta");
+    b.tocoSuelo = true; b.combaX = 0; b.combaZ = 0;
+    if (Math.abs(b.vy) > 1.5) { b.vy = -b.vy * 0.35; b.vx *= 0.6; b.vz *= 0.6; b.velGiro *= 0.5; }
+    else { b.vy = 0; b.vx *= 0.9; b.vz *= 0.9; b.velGiro *= 0.9; }
+  }
+
+  // Guardar puntos para la línea punteada
+  if (!b.tocoSuelo && juego.contador++ % 3 === 0) juego.trayectoriaActual.push({ x: b.x, y: b.y, z: b.z });
+
+  // ¿Terminó?
+  const vel = Math.hypot(b.vx, b.vy, b.vz);
+  if ((b.tocoSuelo && vel < 0.5) || b.tiempo > 8) {
+    if (!juego.resultado) definirResultado("corta");
+    juego.trayectoriaActual.push({ x: b.x, y: b.y, z: b.z });
+    juego.estado = "resultado";
+  }
+}
+
+// Decide el resultado en el instante en que la pelota pasa por la línea de los palos
+function resolverCruce(xAnt, yAnt, zAnt) {
+  const b = juego.pelota;
+  const f = (0 - zAnt) / (b.z - zAnt);
+  const xc = xAnt + (b.x - xAnt) * f, yc = yAnt + (b.y - yAnt) * f;
+  const mitad = MEDIDAS.anchoPalos / 2;
+  const margen = MEDIDAS.radioPelota + 0.08; // radio pelota + grosor del palo
+
+  const tocaPalo = yc < MEDIDAS.alturaPalos && Math.abs(Math.abs(xc) - mitad) < margen;
+  const tocaTravesano = Math.abs(xc) < mitad && Math.abs(yc - MEDIDAS.alturaTravesano) < margen;
+  if (tocaPalo || tocaTravesano) {
+    // Rebote hacia atrás
+    b.z = -0.02; b.vz = -Math.abs(b.vz) * 0.3; b.vx *= 0.5; b.vy *= 0.5;
+    b.combaX = 0; b.combaZ = 0;
+    definirResultado("palo");
+    return;
+  }
+  if (Math.abs(xc) < mitad) definirResultado(yc > MEDIDAS.alturaTravesano ? "adentro" : "corta");
+  else definirResultado(xc < 0 ? "izquierda" : "derecha");
+}
+
+function definirResultado(clave) {
+  juego.resultado = clave;
+  juego.mensaje = RESULTADOS[clave];
+  MODO_ACTUAL.alTerminarPatada(clave);
+}
+
+/* =====================================================================
+   7. CONTROLES (sirven igual para dedo y mouse)
+   ===================================================================== */
+function posPantallaPelota() {
+  const b = juego.pelota;
+  return aPantalla(proyectar(b.x, b.y, b.z));
+}
+
+lienzo.addEventListener("pointerdown", e => {
+  e.preventDefault();
+  const x = e.clientX, y = e.clientY;
+  switch (juego.estado) {
+    case "potencia": // Paso 1: frenar la flecha
+      juego.potencia = potenciaBarra();
+      juego.estado = "apuntar";
+      break;
+    case "apuntar": { // Paso 2: empezar el deslizamiento sobre la pelota
+      const bp = posPantallaPelota();
+      if (Math.hypot(x - bp.x, y - bp.y) > Math.max(80, W * 0.18)) {
+        aviso("Empezá a deslizar desde la pelota");
+        return;
+      }
+      juego.arrastrando = true;
+      juego.trazo = [{ x, y }];
+      juego.alfaTrazo = 1;
+      try { lienzo.setPointerCapture(e.pointerId); } catch (_) {}
+      break;
+    }
+    case "vuelo":
+      if (juego.resultado) siguienteTiro(); // tocar para saltear
+      break;
+    case "resultado":
+      siguienteTiro();
+      break;
+  }
+});
+
+lienzo.addEventListener("pointermove", e => {
+  if (!juego.arrastrando) return;
+  const ult = juego.trazo[juego.trazo.length - 1];
+  if (Math.hypot(e.clientX - ult.x, e.clientY - ult.y) > 2) juego.trazo.push({ x: e.clientX, y: e.clientY });
+});
+
+function soltar() {
+  if (!juego.arrastrando) return;
+  juego.arrastrando = false;
+  evaluarDeslizamiento();
+}
+lienzo.addEventListener("pointerup", soltar);
+lienzo.addEventListener("pointercancel", soltar);
+
+// En la compu: barra espaciadora para frenar la potencia o pasar al siguiente tiro
+window.addEventListener("keydown", e => {
+  if (e.code !== "Space" || juego.pausa) return;
+  e.preventDefault();
+  if (juego.estado === "potencia") { juego.potencia = potenciaBarra(); juego.estado = "apuntar"; }
+  else if (juego.estado === "resultado" || (juego.estado === "vuelo" && juego.resultado)) siguienteTiro();
+});
+
+document.getElementById("btnRepetir").onclick = () => empezarTiro(juego.tiro);
+document.getElementById("btnOtro").onclick = () => siguienteTiro();
+
+/* =====================================================================
+   8. DIBUJO — cada cosa en su propia función para mejorarla después
+   ===================================================================== */
+function dibujarCielo() {
+  const hy = pantalla.horizonte + pantalla.offY;
+  const g = ctx.createLinearGradient(0, 0, 0, hy);
+  g.addColorStop(0, "#4a9de0");
+  g.addColorStop(1, "#cde8f6");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, hy + 1);
+  // Pasto de fuera de la cancha (base)
+  ctx.fillStyle = "#3b7531";
+  ctx.fillRect(0, hy, W, H - hy);
+}
+
+// Público: puntitos de colores fijos (se generan una sola vez)
+const PUBLICO = [];
+(function generarPublico() {
+  const colores = ["#e74c3c", "#f1c40f", "#ecf0f1", "#3498db", "#2ecc71", "#e67e22", "#9b59b6", "#1abc9c"];
+  for (let i = 0; i < 700; i++) {
+    PUBLICO.push({ x: azar(-90, 90), y: azar(0.6, 8.5), color: colores[i % colores.length] });
+  }
+})();
+
+function dibujarTribuna() {
+  const z = 26;
+  poligono([[-90, 0, z], [90, 0, z], [90, 9, z], [-90, 9, z]], "#2d3a55");
+  poligono([[-90, 9, z], [90, 9, z], [90, 10.5, z], [-90, 10.5, z]], "#1b2236");
+  for (const p of PUBLICO) {
+    const c = proyectar(p.x, p.y, z - 0.05);
+    if (c.zr < CERCA) continue;
+    const s = aPantalla(c);
+    const t = Math.max(1, 0.45 * s.escala);
+    ctx.fillStyle = p.color;
+    ctx.fillRect(s.x - t / 2, s.y - t / 2, t, t);
+  }
+  // Cartel publicitario
+  poligono([[-60, 0, 18], [60, 0, 18], [60, 1, 18], [-60, 1, 18]], "#1f6fb2");
+}
+
+function dibujarCancha() {
+  const L = MEDIDAS.anchoCancha / 2, fondo = MEDIDAS.fondoInGoal, inicio = -72;
+  // Pasto de la cancha
+  poligono([[-L, 0, inicio], [L, 0, inicio], [L, 0, fondo], [-L, 0, fondo]], "#4c9a3f");
+  // Franjas de pasto cortado
+  for (let z = -70; z < 0; z += 10) poligono([[-L, 0, z], [L, 0, z], [L, 0, z + 5], [-L, 0, z + 5]], "#448f38");
+  poligono([[-L, 0, 0], [L, 0, 0], [L, 0, fondo], [-L, 0, fondo]], "#51a344"); // in-goal
+
+  const b = "rgba(255,255,255,0.92)", a = 0.12;
+  lineaSuelo(-L, inicio, -L, fondo, a, b);     // laterales
+  lineaSuelo(L, inicio, L, fondo, a, b);
+  lineaSuelo(-L, 0, L, 0, a, b);               // línea de try (donde están los palos)
+  lineaSuelo(-L, fondo, L, fondo, a, b);       // pelota muerta
+  lineaSuelo(-L, -22, L, -22, a, b);           // línea de 22
+  lineaSuelo(-L, -50, L, -50, a, b);           // mitad de cancha
+  lineaSueloPunteada(-L, -40, L, -40, a, b);   // líneas de 10 m
+  lineaSueloPunteada(-L, -60, L, -60, a, b);
+  lineaSueloPunteada(-L, -5, L, -5, a, b, 1, 3); // línea de 5 m
+  for (const x of [-L + 5, -L + 15, L - 15, L - 5]) lineaSueloPunteada(x, inicio, x, 0, a, b, 1.5, 4);
+}
+
+function dibujarPalos() {
+  const m = MEDIDAS.anchoPalos / 2;
+  const base = [-m, m].map(x => aPantalla(proyectar(x, 0, 0)));
+  const tope = [-m, m].map(x => aPantalla(proyectar(x, MEDIDAS.alturaPalos, 0)));
+  const trav = [-m, m].map(x => aPantalla(proyectar(x, MEDIDAS.alturaTravesano, 0)));
+  const prot = [-m, m].map(x => aPantalla(proyectar(x, 2, 0)));
+  const e = base[0].escala;
+  const grosor = Math.max(2, 0.14 * e);
+  ctx.lineCap = "butt";
+
+  // Sombra de los palos en el pasto
+  ctx.strokeStyle = "rgba(0,0,0,0.18)"; ctx.lineWidth = grosor;
+  for (let i = 0; i < 2; i++) {
+    const s = aPantalla(proyectar(i ? m + 3 : -m + 3, 0, 6));
+    linea(base[i].x, base[i].y, s.x, s.y);
+  }
+  // Palos y travesaño: borde gris + relleno blanco
+  for (const [color, extra] of [["#9aa3ad", 2], ["#ffffff", 0]]) {
+    ctx.strokeStyle = color; ctx.lineWidth = grosor + extra;
+    for (let i = 0; i < 2; i++) linea(base[i].x, base[i].y, tope[i].x, tope[i].y);
+    linea(trav[0].x, trav[0].y, trav[1].x, trav[1].y);
+  }
+  // Protectores acolchados abajo
+  ctx.strokeStyle = "#1e63c9"; ctx.lineWidth = Math.max(4, 0.45 * e);
+  for (let i = 0; i < 2; i++) linea(base[i].x, base[i].y, prot[i].x, prot[i].y);
+  // Banderitas arriba
+  ctx.fillStyle = "#ffd84a";
+  for (let i = 0; i < 2; i++) {
+    const t = Math.max(4, 0.8 * e);
+    ctx.beginPath();
+    ctx.moveTo(tope[i].x, tope[i].y);
+    ctx.lineTo(tope[i].x + t, tope[i].y + t * 0.4);
+    ctx.lineTo(tope[i].x, tope[i].y + t * 0.8);
+    ctx.fill();
+  }
+}
+
+function linea(x1, y1, x2, y2) {
+  ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+}
+
+function dibujarTee(b) {
+  const c = proyectar(b.x, 0, b.z);
+  if (c.zr < CERCA) return;
+  const s = aPantalla(c), e = s.escala;
+  const abajo = 0.11 * e, arriba = 0.05 * e, alto = 0.13 * e;
+  ctx.fillStyle = "#ff7a1a";
+  ctx.beginPath();
+  ctx.moveTo(s.x - abajo, s.y); ctx.lineTo(s.x + abajo, s.y);
+  ctx.lineTo(s.x + arriba, s.y - alto); ctx.lineTo(s.x - arriba, s.y - alto);
+  ctx.closePath(); ctx.fill();
+}
+
+function dibujarSombra(b) {
+  const c = proyectar(b.x, 0, b.z);
+  if (c.zr < CERCA) return;
+  const s = aPantalla(c);
+  const r = MEDIDAS.radioPelota * s.escala;
+  ctx.fillStyle = `rgba(0,0,0,${Math.max(0.08, 0.4 - b.y * 0.025)})`;
+  ctx.beginPath(); ctx.ellipse(s.x, s.y, r * 1.1, r * 0.35, 0, 0, Math.PI * 2); ctx.fill();
+}
+
+function dibujarPelota(b) {
+  const c = proyectar(b.x, b.y, b.z);
+  if (c.zr < CERCA) return;
+  const s = aPantalla(c);
+  dibujarFormaPelota(s.x, s.y, Math.max(2, MEDIDAS.radioPelota * s.escala), b.giro);
+}
+
+// La pelota ovalada; "giro" hace que se vea dando vueltas en el aire
+function dibujarFormaPelota(x, y, r, giro) {
+  const rx = r * 0.85, ry = r * (0.85 + 0.5 * Math.abs(Math.cos(giro)));
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.beginPath(); ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+  ctx.fillStyle = "#f4f1e8"; ctx.fill();
+  ctx.save(); ctx.clip();
+  ctx.fillStyle = "#d6332f"; ctx.fillRect(-rx, -ry * 0.14, rx * 2, ry * 0.28); // franja
+  ctx.fillStyle = "rgba(0,0,0,0.12)"; ctx.fillRect(rx * 0.35, -ry, rx, ry * 2);  // sombreado
+  ctx.restore();
+  ctx.lineWidth = Math.max(1, r * 0.07); ctx.strokeStyle = "#6b5d4c";
+  ctx.beginPath(); ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2); ctx.stroke();
+  ctx.restore();
+}
+
+// Línea punteada con el recorrido de la patada anterior
+function dibujarTrayectoria(puntos) {
+  if (puntos.length < 2) return;
+  ctx.save();
+  ctx.setLineDash([6, 7]); ctx.lineWidth = 2.5; ctx.strokeStyle = "rgba(255,240,120,0.85)";
+  ctx.beginPath();
+  let empezado = false;
+  for (const p of puntos) {
+    const c = proyectar(p.x, p.y, p.z);
+    if (c.zr < CERCA) { empezado = false; continue; }
+    const s = aPantalla(c);
+    if (!empezado) { ctx.moveTo(s.x, s.y); empezado = true; } else ctx.lineTo(s.x, s.y);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+// El trazo del dedo
+function dibujarTrazo() {
+  const tr = juego.trazo;
+  if (tr.length < 2 || juego.alfaTrazo <= 0) return;
+  ctx.save();
+  ctx.globalAlpha = juego.alfaTrazo;
+  ctx.lineCap = "round"; ctx.lineJoin = "round";
+  for (const [color, ancho] of [["rgba(0,0,0,0.35)", 12], ["#ffffff", 7], ["#5fd3ff", 3]]) {
+    ctx.strokeStyle = color; ctx.lineWidth = ancho;
+    ctx.beginPath();
+    tr.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// Anillo que late alrededor de la pelota cuando hay que deslizar
+function dibujarGuiaPelota() {
+  if (juego.estado !== "apuntar" || juego.arrastrando) return;
+  const s = posPantallaPelota();
+  const t = performance.now() / 1000;
+  const r = 28 + Math.sin(t * 5) * 5;
+  ctx.strokeStyle = "rgba(255,255,255,0.8)"; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.arc(s.x, s.y, r, 0, Math.PI * 2); ctx.stroke();
+  // Flechita hacia arriba
+  ctx.fillStyle = "rgba(255,255,255,0.85)";
+  const y0 = s.y - r - 10 - (t * 30 % 18);
+  ctx.beginPath(); ctx.moveTo(s.x, y0 - 10); ctx.lineTo(s.x - 8, y0); ctx.lineTo(s.x + 8, y0); ctx.fill();
+}
+
+function cajaRedondeada(x, y, w, h, r, color) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+  ctx.fillStyle = color; ctx.fill();
+}
+
+function texto(t, x, y, tam, color, alinear = "left", peso = 700) {
+  ctx.font = `${peso} ${tam}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+  ctx.textAlign = alinear; ctx.textBaseline = "middle";
+  ctx.lineWidth = Math.max(3, tam / 5); ctx.strokeStyle = "rgba(0,0,0,0.6)"; ctx.lineJoin = "round";
+  ctx.strokeText(t, x, y);
+  ctx.fillStyle = color; ctx.fillText(t, x, y);
+}
+
+// Barra de potencia vertical a la derecha
+function dibujarBarra() {
+  const ancho = 18;
+  const x = W - seguro.right - 18 - ancho;
+  const arriba = H * 0.3, abajo = H * 0.7, alto = abajo - arriba;
+  cajaRedondeada(x - 5, arriba - 5, ancho + 10, alto + 10, 8, "rgba(0,0,0,0.45)");
+
+  // Degradé: verde abajo, amarillo, rojo arriba
+  const g = ctx.createLinearGradient(0, abajo, 0, arriba);
+  g.addColorStop(0, "#2ecc40");
+  g.addColorStop(0.5, "#ffdc00");
+  g.addColorStop(Math.max(0.51, 1 - CONFIG.zonaRoja - 0.01), "#ff8c1a");
+  g.addColorStop(1, "#ff1f1f");
+  ctx.fillStyle = g;
+  ctx.fillRect(x, arriba, ancho, alto);
+
+  // Zona roja (exceso): rayada
+  const yRoja = arriba + alto * CONFIG.zonaRoja;
+  ctx.save();
+  ctx.beginPath(); ctx.rect(x, arriba, ancho, yRoja - arriba); ctx.clip();
+  ctx.strokeStyle = "rgba(90,0,0,0.45)"; ctx.lineWidth = 3;
+  for (let yy = arriba - ancho; yy < yRoja + ancho; yy += 8) linea(x, yy + ancho, x + ancho, yy);
+  ctx.restore();
+  ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.5; linea(x - 3, yRoja, x + ancho + 3, yRoja);
+  texto("!", x + ancho / 2, arriba - 16, 16, "#ff4040", "center");
+
+  // Rayita de ayuda: potencia sugerida para esta distancia
+  if (CONFIG.ayudaPotencia && juego.potenciaIdeal != null) {
+    const yI = abajo - alto * juego.potenciaIdeal;
+    ctx.strokeStyle = "#000"; ctx.lineWidth = 5; linea(x - 3, yI, x + ancho + 3, yI);
+    ctx.strokeStyle = "#fff"; ctx.lineWidth = 3; linea(x - 3, yI, x + ancho + 3, yI);
+  }
+
+  // Flecha (se mueve sola en el paso 1, queda quieta después)
+  const p = juego.estado === "potencia" ? potenciaBarra() : juego.potencia;
+  if (p != null) {
+    const yF = abajo - alto * p;
+    ctx.fillStyle = "#fff"; ctx.strokeStyle = "#000"; ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(x - 3, yF); ctx.lineTo(x - 20, yF - 10); ctx.lineTo(x - 20, yF + 10); ctx.closePath();
+    ctx.fill(); ctx.stroke();
+  }
+  texto("POTENCIA", x + ancho / 2, abajo + 18, 10, "#fff", "center");
+}
+
+// Cartel del viento arriba: flecha (dirección) + km/h (fuerza)
+function dibujarViento() {
+  const t = juego.tiro;
+  const w = 150, h = 50, x = W / 2 - w / 2, y = seguro.top + 58;
+  cajaRedondeada(x, y, w, h, 12, "rgba(0,0,0,0.45)");
+  const cxF = x + 27, cyF = y + h / 2;
+  ctx.strokeStyle = "rgba(255,255,255,0.3)"; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(cxF, cyF, 18, 0, Math.PI * 2); ctx.stroke();
+
+  if (t.vientoKmh >= 1) {
+    // Dirección del viento vista desde la cámara (arriba = hacia los palos)
+    const wx = Math.sin(t.vientoAngulo), wz = Math.cos(t.vientoAngulo);
+    const xr = wx * cam.cos - wz * cam.sin, zr = wx * cam.sin + wz * cam.cos;
+    const color = t.vientoKmh < 10 ? "#7CFC8A" : t.vientoKmh < 20 ? "#ffd84a" : "#ff6b5b";
+    ctx.save();
+    ctx.translate(cxF, cyF);
+    ctx.rotate(Math.atan2(-zr, xr));
+    ctx.fillStyle = color; ctx.strokeStyle = color; ctx.lineWidth = 4; ctx.lineCap = "round";
+    linea(-13, 0, 5, 0);
+    ctx.beginPath(); ctx.moveTo(15, 0); ctx.lineTo(3, -8); ctx.lineTo(3, 8); ctx.closePath(); ctx.fill();
+    ctx.restore();
+    texto(`${t.vientoKmh} km/h`, x + 52, cyF + 6, 18, "#fff");
+  } else {
+    texto("Sin viento", x + 52, cyF + 6, 15, "#fff");
+  }
+  texto("VIENTO", x + 52, y + 12, 10, "rgba(255,255,255,0.75)", "left", 600);
+}
+
+// Datos del tiro arriba a la izquierda
+function dibujarInfo() {
+  const t = juego.tiro;
+  const x = seguro.left + 12;
+  let y = seguro.top + 68;
+  const ang = Math.round(Math.abs(Math.atan2(t.lateral, t.distancia)) * 180 / Math.PI);
+  const lado = t.lateral < 0 ? " izq." : t.lateral > 0 ? " der." : "";
+  texto(`MODO ${MODO_ACTUAL.nombre}`, x, y, 11, "#ffd84a", "left", 800); y += 18;
+  texto(`${t.distancia} m`, x, y, 16, "#fff"); y += 19;
+  texto(`Ángulo ${ang}°${lado}`, x, y, 13, "#fff", "left", 600); y += 18;
+  texto(`Aciertos ${juego.stats.aciertos}/${juego.stats.intentos}`, x, y, 13, "#fff", "left", 600);
+}
+
+// Instrucción de abajo, según el paso en que estés
+function dibujarIndicaciones() {
+  const y = H - seguro.bottom - 22;
+  let msg = "";
+  if (juego.estado === "potencia") msg = "1) Tocá la pantalla para frenar la potencia";
+  else if (juego.estado === "apuntar") msg = "2) Deslizá desde la pelota · curvo = comba";
+  else if (juego.ultimaPatada) {
+    const u = juego.ultimaPatada;
+    const comba = Math.abs(u.comba) < 0.01 ? "sin comba"
+      : `comba ${u.comba < 0 ? "izq." : "der."} ${Math.round(Math.abs(u.comba) * 100)}%`;
+    msg = `Potencia ${Math.round(u.potencia * 100)}% · ${comba}`;
+    if (u.desvio) msg += ` · ¡exceso! desvío ${Math.abs(u.desvio).toFixed(1)}°`;
+  }
+  texto(msg, W / 2, y, Math.min(15, W / 26), "#fff", "center", 600);
+}
+
+function dibujarMensajes() {
+  if (juego.mensaje) {
+    const tam = Math.min(44, W / (juego.mensaje.texto.length * 0.55));
+    texto(juego.mensaje.texto, W / 2, H * 0.27, tam, juego.mensaje.color, "center", 900);
+    if (juego.estado === "resultado") texto("Tocá para el siguiente tiro", W / 2, H * 0.27 + tam * 0.9, 14, "#fff", "center", 600);
+  }
+  if (juego.aviso && juego.aviso.t > 0) {
+    ctx.globalAlpha = Math.min(1, juego.aviso.t);
+    texto(juego.aviso.texto, W / 2, H * 0.62, 16, "#ffd84a", "center", 700);
+    ctx.globalAlpha = 1;
+  }
+}
+
+function dibujar() {
+  ctx.clearRect(0, 0, W, H);
+  dibujarCielo();
+  dibujarTribuna();
+  dibujarCancha();
+  dibujarTrayectoria(juego.trayectoriaAnterior);
+
+  // La pelota y los palos se dibujan en orden: primero lo que está más lejos
+  const b = juego.pelota;
+  const pelotaDetras = proyectar(b.x, b.y, b.z).zr > proyectar(0, 0, 0).zr;
+  const dibujarLaPelota = () => {
+    dibujarSombra(b);
+    if (b.enTee) dibujarTee(b);
+    dibujarPelota(b);
+  };
+  if (pelotaDetras) { dibujarLaPelota(); dibujarPalos(); }
+  else { dibujarPalos(); dibujarLaPelota(); }
+
+  dibujarGuiaPelota();
+  dibujarTrazo();
+  dibujarViento();
+  dibujarInfo();
+  dibujarBarra();
+  dibujarIndicaciones();
+  dibujarMensajes();
+}
+
+/* =====================================================================
+   9. PANEL DE CONFIGURACIÓN (para ajustar mientras probás)
+   ===================================================================== */
+const AJUSTES_UI = [
+  { clave: "ayudaPotencia", texto: "Ayuda: rayita de potencia sugerida", tipo: "check" },
+  { clave: "velocidadBarra", texto: "Velocidad de la barra", min: 0.2, max: 3, paso: 0.05 },
+  { clave: "zonaRoja", texto: "Tamaño de la zona roja", min: 0.05, max: 0.4, paso: 0.01 },
+  { clave: "desvioExceso", texto: "Desvío por exceso (grados)", min: 0, max: 15, paso: 0.5 },
+  { clave: "sensibilidadComba", texto: "Sensibilidad de la comba", min: 0, max: 10, paso: 0.1 },
+  { clave: "sensibilidadDireccion", texto: "Sensibilidad de la dirección", min: 0.3, max: 1.5, paso: 0.05 },
+  { clave: "gravedad", texto: "Gravedad", min: 4, max: 20, paso: 0.1 },
+  { clave: "efectoViento", texto: "Efecto del viento", min: 0, max: 0.6, paso: 0.01 },
+  { clave: "vientoMaxKmh", texto: "Viento máximo en prueba (km/h)", min: 0, max: 60, paso: 1 },
+  { clave: "velocidadMax", texto: "Fuerza máxima de la patada", min: 20, max: 40, paso: 0.5 },
+];
+
+const panel = document.getElementById("panel");
+
+function construirPanel() {
+  const cont = document.getElementById("ajustes");
+  cont.innerHTML = "";
+  for (const a of AJUSTES_UI) {
+    const fila = document.createElement("label");
+    if (a.tipo === "check") {
+      fila.className = "fila check";
+      const chk = document.createElement("input");
+      chk.type = "checkbox"; chk.checked = CONFIG[a.clave];
+      chk.onchange = () => { CONFIG[a.clave] = chk.checked; };
+      fila.append(chk, document.createTextNode(a.texto));
+    } else {
+      fila.className = "fila";
+      const tit = document.createElement("div"); tit.className = "titulo";
+      const nombre = document.createElement("span"); nombre.textContent = a.texto;
+      const valor = document.createElement("span"); valor.className = "valor"; valor.textContent = CONFIG[a.clave];
+      tit.append(nombre, valor);
+      const rango = document.createElement("input");
+      rango.type = "range"; rango.min = a.min; rango.max = a.max; rango.step = a.paso; rango.value = CONFIG[a.clave];
+      rango.oninput = () => {
+        CONFIG[a.clave] = parseFloat(rango.value);
+        valor.textContent = rango.value;
+        alCambiarConfig();
+      };
+      fila.append(tit, rango);
+    }
+    cont.append(fila);
+  }
+}
+
+function alCambiarConfig() {
+  if (!juego.tiro) return;
+  juego.viento = calcularViento(juego.tiro);
+  juego.potenciaIdeal = calcularPotenciaNecesaria();
+}
+
+document.getElementById("btnConfig").onclick = () => {
+  construirPanel();
+  document.getElementById("txtValores").classList.add("oculto");
+  panel.classList.remove("oculto");
+  juego.pausa = true;
+};
+document.getElementById("btnCerrar").onclick = () => { panel.classList.add("oculto"); juego.pausa = false; ultimo = performance.now(); };
+document.getElementById("btnRestaurar").onclick = () => { Object.assign(CONFIG, CONFIG_ORIGINAL); construirPanel(); alCambiarConfig(); };
+document.getElementById("btnVerValores").onclick = () => {
+  const txt = document.getElementById("txtValores");
+  txt.value = JSON.stringify(CONFIG, null, 2);
+  txt.classList.remove("oculto");
+  txt.select();
+  try { navigator.clipboard.writeText(txt.value); } catch (_) {}
+};
+
+/* =====================================================================
+   10. BUCLE PRINCIPAL — se repite unas 60 veces por segundo
+   ===================================================================== */
+function actualizar(dt) {
+  if (juego.estado === "potencia") juego.tBarra += dt;
+  if (juego.estado === "vuelo") actualizarVuelo(dt);
+  if (juego.aviso) juego.aviso.t -= dt;
+  if (!juego.arrastrando && juego.estado !== "apuntar") juego.alfaTrazo = Math.max(0, juego.alfaTrazo - dt * 1.2);
+
+  // "Inclinación" de la cámara: si la pelota sube mucho, la vista la acompaña
+  let objetivo = 0;
+  if (juego.estado === "vuelo" || juego.estado === "resultado") {
+    const c = proyectar(juego.pelota.x, juego.pelota.y, juego.pelota.z);
+    if (c.zr > CERCA) {
+      const yy = pantalla.horizonte - c.yr * pantalla.f / c.zr;
+      objetivo = Math.max(0, H * 0.18 - yy);
+    }
+  }
+  pantalla.offY += (objetivo - pantalla.offY) * Math.min(1, dt * 5);
+}
+
+let ultimo = performance.now();
+function bucle(ahora) {
+  const dt = Math.min(0.05, (ahora - ultimo) / 1000);
+  ultimo = ahora;
+  if (!juego.pausa) actualizar(dt);
+  dibujar();
+  requestAnimationFrame(bucle);
+}
+
+// ¡Arrancar!
+window.addEventListener("resize", ajustarTamano);
+ajustarTamano();
+MODO_ACTUAL.iniciar();
+siguienteTiro();
+requestAnimationFrame(bucle);
+</script>
+</body>
+</html>
