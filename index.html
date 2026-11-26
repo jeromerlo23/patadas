@@ -67,6 +67,26 @@
     background: #0e131c; color: #9fe49f; border: none; border-radius: 8px;
     font-family: monospace; font-size: 12px; padding: 8px;
   }
+  /* Pantalla "Elegí tu número" */
+  #pantallaNumero {
+    position: fixed; inset: 0;
+    background: linear-gradient(#1b2236, #2a3f2a);
+    display: flex; align-items: center; justify-content: center;
+    padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+    touch-action: pan-y;
+  }
+  .caja.numero { text-align: center; background: rgba(0,0,0,0.35); }
+  .caja.numero h2 { font-size: 26px; letter-spacing: 0.5px; }
+  #vistaPateador { width: 170px; height: 210px; display: block; margin: 8px auto 4px; border-radius: 12px; }
+  #nombrePuesto { font-size: 14px; opacity: 0.8; min-height: 20px; margin-bottom: 10px; }
+  #gridNumeros { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
+  #gridNumeros button {
+    font-size: 20px; font-weight: 800; padding: 10px 0;
+    background: #2f3b52; border: 2px solid transparent;
+  }
+  #gridNumeros button.elegido { background: #1c2a5a; border-color: #d42a3c; }
+  #btnJugar { width: 100%; margin-top: 14px; font-size: 18px; padding: 12px; }
+
   /* Sonda invisible para leer las zonas seguras del iPhone (notch, barra de abajo) */
   #sonda {
     position: fixed; top: 0; left: 0; visibility: hidden; pointer-events: none;
@@ -95,11 +115,24 @@
     <p class="nota">Los cambios se aplican al instante. Al recargar la página vuelven los valores del código.</p>
     <div id="ajustes"></div>
     <div class="botones">
+      <button id="btnCambiarNumero">Cambiar mi número</button>
+    </div>
+    <div class="botones">
       <button id="btnCerrar" class="principal">Listo</button>
       <button id="btnRestaurar">Valores originales</button>
       <button id="btnVerValores">Ver valores</button>
     </div>
     <textarea id="txtValores" class="oculto" readonly></textarea>
+  </div>
+</div>
+
+<div id="pantallaNumero" class="oculto">
+  <div class="caja numero">
+    <h2>Elegí tu número</h2>
+    <canvas id="vistaPateador"></canvas>
+    <div id="nombrePuesto"></div>
+    <div id="gridNumeros"></div>
+    <button id="btnJugar" class="principal">¡A jugar!</button>
   </div>
 </div>
 
@@ -139,9 +172,33 @@ const CONFIG = {
 
   // --- Cámara ---
   giroCamara: 0.6,            // 0 = mira siempre derecho; 1 = mira directo a los palos
-  alturaCamara: 1.6,          // altura de los "ojos" del pateador (metros)
-  distanciaCamara: 4,         // metros detrás de la pelota
+  alturaCamara: 2.1,          // altura de la cámara (metros). Más alta que el pateador para que no tape los palos
+  distanciaCamara: 6,         // metros detrás de la pelota
+
+  // --- Pateador ---
+  duracionCarrera: 0.4,       // segundos que tarda en llegar a la pelota antes de patear
 };
+
+/* ---------- Colores y estilo de los dibujos (cartoon plano) ---------- */
+// Uniforme del club: se usa siempre, en todos los modos
+const UNIFORME = {
+  azul: "#1c2a5a",      // azul marino
+  rojo: "#d42a3c",
+  short: "#f5f5f2",
+  medias: "#d42a3c",
+  botines: "#17171d",
+  numero: "#ffffff",
+  piel: "#e9b48c",
+  pelo: "#3a281c",
+};
+const ESTILO = {
+  contorno: "#1a1a2e",              // contorno oscuro fino de todos los dibujos
+  sombra: "rgba(15,15,45,0.22)",    // sombra lateral para dar volumen
+};
+
+// Nombres de los puestos (para la pantalla de elegir número)
+const PUESTOS = ["", "Pilar izquierdo", "Hooker", "Pilar derecho", "Segunda línea", "Segunda línea",
+  "Ala", "Ala", "Octavo", "Medio scrum", "Apertura", "Wing", "Primer centro", "Segundo centro", "Wing", "Fullback"];
 
 // Copia de los valores originales (para el botón "Valores originales")
 const CONFIG_ORIGINAL = JSON.parse(JSON.stringify(CONFIG));
@@ -241,6 +298,10 @@ const juego = {
   acumulado: 0,
   contador: 0,
   pausa: false,
+  numero: 10,               // número de la camiseta (se guarda en el celular)
+  tCarrera: 0,              // reloj de la carrera hacia la pelota
+  patadaPendiente: null,    // dirección y comba elegidas, esperando que llegue a la pelota
+  tPatada: 99,              // tiempo desde que pateó (para la pose de patada)
 };
 
 /* =====================================================================
@@ -437,6 +498,7 @@ function empezarTiro(tiro) {
   juego.potencia = null;
   juego.trazo = []; juego.arrastrando = false;
   juego.resultado = null; juego.mensaje = null;
+  juego.tCarrera = 0; juego.patadaPendiente = null; juego.tPatada = 99;
   juego.viento = calcularViento(tiro);
   prepararCamara();
   juego.potenciaIdeal = calcularPotenciaNecesaria();
@@ -499,7 +561,10 @@ function evaluarDeslizamiento() {
   }
 
   juego.alfaTrazo = 1;
-  patear(yaw, combaNorm);
+  // El pateador corre hacia la pelota; cuando llega, patea (ver actualizar())
+  juego.patadaPendiente = { yaw, combaNorm };
+  juego.tCarrera = 0;
+  juego.estado = "carrera";
 }
 
 function patear(yaw, combaNorm) {
@@ -525,6 +590,7 @@ function patear(yaw, combaNorm) {
   juego.trayectoriaAnterior = juego.trayectoriaActual;
   juego.trayectoriaActual = [{ x: b.x, y: b.y, z: b.z }];
   juego.acumulado = 0; juego.contador = 0;
+  juego.tPatada = 0;
   juego.stats.intentos++;
   juego.estado = "vuelo";
 }
@@ -735,15 +801,29 @@ function dibujarPalos() {
     const s = aPantalla(proyectar(i ? m + 3 : -m + 3, 0, 6));
     linea(base[i].x, base[i].y, s.x, s.y);
   }
-  // Palos y travesaño: borde gris + relleno blanco
-  for (const [color, extra] of [["#9aa3ad", 2], ["#ffffff", 0]]) {
+  // Palos y travesaño: contorno oscuro fino + relleno blanco + sombra lateral
+  for (const [color, extra] of [[ESTILO.contorno, 2], ["#ffffff", 0]]) {
     ctx.strokeStyle = color; ctx.lineWidth = grosor + extra;
     for (let i = 0; i < 2; i++) linea(base[i].x, base[i].y, tope[i].x, tope[i].y);
     linea(trav[0].x, trav[0].y, trav[1].x, trav[1].y);
   }
-  // Protectores acolchados abajo
-  ctx.strokeStyle = "#1e63c9"; ctx.lineWidth = Math.max(4, 0.45 * e);
-  for (let i = 0; i < 2; i++) linea(base[i].x, base[i].y, prot[i].x, prot[i].y);
+  ctx.strokeStyle = ESTILO.sombra; ctx.lineWidth = grosor * 0.35;
+  for (let i = 0; i < 2; i++) {
+    const d = grosor * 0.3;
+    linea(base[i].x + d, base[i].y, tope[i].x + d, tope[i].y);
+  }
+  // Protectores acolchados abajo (con contorno y sombra, como el resto)
+  const anchoProt = Math.max(4, 0.45 * e);
+  for (let i = 0; i < 2; i++) {
+    ctx.fillStyle = ESTILO.contorno;
+    ctx.fillRect(base[i].x - anchoProt / 2 - 1, prot[i].y - 1, anchoProt + 2, base[i].y - prot[i].y + 2);
+    ctx.fillStyle = UNIFORME.azul;
+    ctx.fillRect(base[i].x - anchoProt / 2, prot[i].y, anchoProt, base[i].y - prot[i].y);
+    ctx.fillStyle = UNIFORME.rojo;
+    ctx.fillRect(base[i].x - anchoProt / 2, prot[i].y + (base[i].y - prot[i].y) * 0.4, anchoProt, (base[i].y - prot[i].y) * 0.2);
+    ctx.fillStyle = ESTILO.sombra;
+    ctx.fillRect(base[i].x + anchoProt * 0.18, prot[i].y, anchoProt * 0.32, base[i].y - prot[i].y);
+  }
   // Banderitas arriba
   ctx.fillStyle = "#ffd84a";
   for (let i = 0; i < 2; i++) {
@@ -770,6 +850,7 @@ function dibujarTee(b) {
   ctx.moveTo(s.x - abajo, s.y); ctx.lineTo(s.x + abajo, s.y);
   ctx.lineTo(s.x + arriba, s.y - alto); ctx.lineTo(s.x - arriba, s.y - alto);
   ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = ESTILO.contorno; ctx.lineWidth = Math.max(1, 0.012 * e); ctx.lineJoin = "round"; ctx.stroke();
 }
 
 function dibujarSombra(b) {
@@ -796,10 +877,15 @@ function dibujarFormaPelota(x, y, r, giro) {
   ctx.beginPath(); ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
   ctx.fillStyle = "#f4f1e8"; ctx.fill();
   ctx.save(); ctx.clip();
-  ctx.fillStyle = "#d6332f"; ctx.fillRect(-rx, -ry * 0.14, rx * 2, ry * 0.28); // franja
-  ctx.fillStyle = "rgba(0,0,0,0.12)"; ctx.fillRect(rx * 0.35, -ry, rx, ry * 2);  // sombreado
+  ctx.fillStyle = UNIFORME.rojo; ctx.fillRect(-rx, -ry * 0.14, rx * 2, ry * 0.28); // franja
+  ctx.fillStyle = ESTILO.sombra; ctx.fillRect(rx * 0.3, -ry, rx, ry * 2);          // sombra lateral
   ctx.restore();
-  ctx.lineWidth = Math.max(1, r * 0.07); ctx.strokeStyle = "#6b5d4c";
+  // Costura simple arriba
+  ctx.strokeStyle = ESTILO.contorno; ctx.lineWidth = Math.max(1, r * 0.06);
+  linea(0, -ry * 0.88, 0, -ry * 0.32);
+  for (let i = 0; i < 3; i++) { const yy = -ry * (0.78 - i * 0.18); linea(-rx * 0.14, yy, rx * 0.14, yy); }
+  // Contorno
+  ctx.lineWidth = Math.max(1, r * 0.08);
   ctx.beginPath(); ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2); ctx.stroke();
   ctx.restore();
 }
@@ -958,6 +1044,7 @@ function dibujarIndicaciones() {
   let msg = "";
   if (juego.estado === "potencia") msg = "1) Tocá la pantalla para frenar la potencia";
   else if (juego.estado === "apuntar") msg = "2) Deslizá desde la pelota · curvo = comba";
+  else if (juego.estado === "carrera") msg = "";
   else if (juego.ultimaPatada) {
     const u = juego.ultimaPatada;
     const comba = Math.abs(u.comba) < 0.01 ? "sin comba"
@@ -981,6 +1068,163 @@ function dibujarMensajes() {
   }
 }
 
+/* ---------- EL PATEADOR (visto de espaldas) ---------- */
+
+// Dónde está parado en la cancha. Arranca atrás y a la izquierda de la pelota,
+// y durante la carrera se acerca hasta quedar al lado.
+function posicionPateador() {
+  const bx = juego.tiro.lateral, bz = -juego.tiro.distancia;
+  let t = 0;
+  if (juego.estado === "carrera") t = Math.min(1, juego.tCarrera / CONFIG.duracionCarrera);
+  else if (juego.estado === "vuelo" || juego.estado === "resultado") t = 1;
+  t = 1 - (1 - t) * (1 - t); // arranca rápido y frena al llegar
+  const costado = -0.8 + 0.45 * t;  // metros a la izquierda de la pelota
+  const atras = -1.8 + 1.25 * t;    // metros detrás de la pelota
+  return {
+    x: bx + cam.cos * costado + cam.sin * atras,
+    z: bz - cam.sin * costado + cam.cos * atras,
+  };
+}
+
+function poseActual() {
+  if (juego.estado === "carrera") return { pose: "corre", fase: juego.tCarrera * 22 };
+  if (juego.tPatada < 0.9) return { pose: "patada", fase: 0 };
+  return { pose: "parado", fase: 0 };
+}
+
+function dibujarPateadorEnCancha() {
+  const p = posicionPateador();
+  const c = proyectar(p.x, 0, p.z);
+  if (c.zr < CERCA) return;
+  const s = aPantalla(c);
+  const { pose, fase } = poseActual();
+  dibujarPateador(ctx, s.x, s.y, s.escala, juego.numero, pose, fase);
+}
+
+// Dibuja al pateador de espaldas, estilo cartoon plano.
+//   c: dónde dibujar (el lienzo del juego o la vista previa)
+//   x, y: posición de los pies en la pantalla
+//   s: tamaño (píxeles por metro)
+//   pose: "parado", "corre" o "patada"
+function dibujarPateador(c, x, y, s, numero, pose = "parado", fase = 0) {
+  const P = mx => x + mx * s;   // metros → píxeles (horizontal)
+  const Q = my => y - my * s;   // metros → píxeles (vertical, hacia arriba)
+  const grosorContorno = Math.max(1, s * 0.014);
+
+  // Formas básicas (en metros)
+  const caja = (x0, y0, w, h, r) => () => {
+    const L = P(x0), R = P(x0 + w), T = Q(y0 + h), B = Q(y0);
+    const rad = Math.min(r * s, (R - L) / 2, (B - T) / 2);
+    c.moveTo(L + rad, T); c.arcTo(R, T, R, B, rad); c.arcTo(R, B, L, B, rad);
+    c.arcTo(L, B, L, T, rad); c.arcTo(L, T, R, T, rad); c.closePath();
+  };
+  const capsula = (ax, ay, bx, by, w) => () => {
+    const ang = Math.atan2(Q(by) - Q(ay), P(bx) - P(ax)), r = w * s / 2;
+    c.arc(P(ax), Q(ay), r, ang + Math.PI / 2, ang - Math.PI / 2);
+    c.arc(P(bx), Q(by), r, ang - Math.PI / 2, ang + Math.PI / 2);
+    c.closePath();
+  };
+  const circulo = (cx, cy, r) => () => { c.moveTo(P(cx) + r * s, Q(cy)); c.arc(P(cx), Q(cy), r * s, 0, Math.PI * 2); };
+
+  // Pinta una parte: color liso + sombra del lado derecho + contorno fino.
+  // x0..x1 = ancho de la parte en metros (para ubicar la sombra)
+  const parte = (ruta, color, x0, x1, extra) => {
+    c.beginPath(); ruta(); c.fillStyle = color; c.fill();
+    c.save(); c.beginPath(); ruta(); c.clip();
+    if (extra) extra();
+    c.fillStyle = ESTILO.sombra;
+    c.fillRect(P(x0 + (x1 - x0) * 0.66), -1e4, (x1 - x0) * s, 2e4);
+    c.restore();
+    c.beginPath(); ruta(); c.strokeStyle = ESTILO.contorno; c.lineWidth = grosorContorno; c.stroke();
+  };
+
+  c.save();
+  c.lineJoin = "round"; c.lineCap = "round";
+
+  // Saltito al correr
+  const salto = pose === "corre" ? Math.abs(Math.sin(fase)) * 0.05 : 0;
+  // Sombra ovalada en el pasto (queda en el piso aunque salte)
+  c.fillStyle = "rgba(0,0,0,0.25)";
+  c.beginPath(); c.ellipse(x, y, 0.42 * s, 0.11 * s, 0, 0, Math.PI * 2); c.fill();
+  y -= salto * s;
+
+  // --- PIERNAS ---
+  // Cuánto levanta cada pie (al correr se alternan)
+  let subeIzq = 0, subeDer = 0;
+  if (pose === "corre") { subeIzq = Math.max(0, Math.sin(fase)) * 0.16; subeDer = Math.max(0, -Math.sin(fase)) * 0.16; }
+  const pierna = (lx, sube) => {
+    parte(caja(lx - 0.085, 0.1 + sube, 0.17, 0.66 - sube, 0.07), UNIFORME.piel, lx - 0.085, lx + 0.085);            // pierna
+    parte(caja(lx - 0.092, 0.08 + sube, 0.184, 0.4 - sube * 0.5, 0.05), UNIFORME.medias, lx - 0.092, lx + 0.092); // media alta
+    parte(caja(lx - 0.1, sube, 0.2, 0.13, 0.06), UNIFORME.botines, lx - 0.1, lx + 0.1);                             // botín
+  };
+  pierna(-0.13, subeIzq);
+  if (pose === "patada") {
+    // Pierna derecha levantada hacia adelante: desde atrás se ve "acortada"
+    parte(capsula(0.13, 0.78, 0.1, 0.5, 0.17), UNIFORME.piel, 0.02, 0.22);
+    parte(capsula(0.1, 0.58, 0.08, 0.4, 0.18), UNIFORME.medias, -0.01, 0.19);
+    parte(caja(-0.02, 0.28, 0.2, 0.12, 0.06), UNIFORME.botines, -0.02, 0.18);
+  } else {
+    pierna(0.13, subeDer);
+  }
+
+  // --- SHORT ---
+  parte(caja(-0.3, 0.66, 0.6, 0.32, 0.08), UNIFORME.short, -0.3, 0.3);
+  c.strokeStyle = ESTILO.contorno; c.lineWidth = grosorContorno;
+  c.beginPath(); c.moveTo(P(0), Q(0.66)); c.lineTo(P(0), Q(0.8)); c.stroke();
+
+  // --- BRAZOS (manga izquierda roja, manga derecha azul) ---
+  const brazo = (lado, colorManga) => {
+    let hombro = [0.29 * lado, 1.47], codo = [0.42 * lado, 1.21], mano = [0.44 * lado, 0.96];
+    if (pose === "patada" && lado < 0) { codo = [-0.6, 1.4]; mano = [-0.8, 1.52]; }          // brazo izq. para equilibrio
+    if (pose === "corre") { const v = Math.sin(fase) * 0.08 * lado; codo[1] += v; mano[1] += v * 1.6; }
+    parte(capsula(codo[0], codo[1], mano[0], mano[1], 0.12), UNIFORME.piel, Math.min(codo[0], mano[0]) - 0.06, Math.max(codo[0], mano[0]) + 0.06);
+    parte(circulo(mano[0], mano[1] - 0.02, 0.065), UNIFORME.piel, mano[0] - 0.065, mano[0] + 0.065);
+    parte(capsula(hombro[0], hombro[1], hombro[0] + (codo[0] - hombro[0]) * 0.75, hombro[1] + (codo[1] - hombro[1]) * 0.75, 0.18),
+      colorManga, Math.min(hombro[0], codo[0]) - 0.09, Math.max(hombro[0], codo[0]) + 0.09);
+  };
+  brazo(-1, UNIFORME.rojo);
+  brazo(1, UNIFORME.azul);
+
+  // --- CAMISETA en 4 cuadros (vista de atrás):
+  //     arriba izq. azul · arriba der. rojo · abajo izq. rojo · abajo der. azul
+  //     El número va centrado en la espalda.
+  const torso = () => {
+    c.moveTo(P(-0.3), Q(0.9)); c.lineTo(P(0.3), Q(0.9));
+    c.lineTo(P(0.35), Q(1.42)); c.quadraticCurveTo(P(0.35), Q(1.56), P(0.2), Q(1.57));
+    c.lineTo(P(-0.2), Q(1.57)); c.quadraticCurveTo(P(-0.35), Q(1.56), P(-0.35), Q(1.42));
+    c.closePath();
+  };
+  parte(torso, UNIFORME.azul, -0.35, 0.35, () => {
+    const mitadAltura = Q(1.23);  // línea donde se cortan los cuadros de arriba y de abajo
+    c.fillStyle = UNIFORME.rojo;
+    c.fillRect(P(0), -1e4, 1e4, mitadAltura + 1e4);        // arriba derecha: rojo
+    c.fillRect(-1e4, mitadAltura, P(0) + 1e4, 2e4);        // abajo izquierda: rojo
+    // (arriba izquierda y abajo derecha quedan azul marino, el color de fondo)
+    const texto = String(numero);
+    const tam = (texto.length > 1 ? 0.3 : 0.34) * s;
+    c.font = `900 ${tam}px "Arial Black", Impact, system-ui, sans-serif`;
+    c.textAlign = "center"; c.textBaseline = "middle";
+    c.fillStyle = UNIFORME.numero;
+    c.fillText(texto, P(0), Q(1.24));
+  });
+  // Cuello de la camiseta
+  parte(caja(-0.12, 1.52, 0.24, 0.07, 0.03), UNIFORME.azul, -0.12, 0.12);
+
+  // --- CABEZA (un poco grande, estilo caricatura) ---
+  parte(caja(-0.07, 1.54, 0.14, 0.1, 0.03), UNIFORME.piel, -0.07, 0.07);   // cuello
+  parte(circulo(-0.19, 1.74, 0.048), UNIFORME.piel, -0.24, -0.14);         // orejas
+  parte(circulo(0.19, 1.74, 0.048), UNIFORME.piel, 0.14, 0.24);
+  parte(circulo(0, 1.77, 0.195), UNIFORME.piel, -0.195, 0.195, () => {
+    // Pelo: tapa casi toda la cabeza vista desde atrás
+    c.fillStyle = UNIFORME.pelo;
+    c.beginPath();
+    c.moveTo(P(-0.22), Q(1.69)); c.quadraticCurveTo(P(0), Q(1.62), P(0.22), Q(1.69));
+    c.lineTo(P(0.22), Q(2.1)); c.lineTo(P(-0.22), Q(2.1)); c.closePath(); c.fill();
+  });
+
+  c.restore();
+}
+
 function dibujar() {
   ctx.clearRect(0, 0, W, H);
   dibujarCielo();
@@ -998,6 +1242,7 @@ function dibujar() {
   };
   if (pelotaDetras) { dibujarLaPelota(); dibujarPalos(); }
   else { dibujarPalos(); dibujarLaPelota(); }
+  dibujarPateadorEnCancha(); // siempre es lo más cercano a la cámara
 
   dibujarGuiaPelota();
   dibujarTrazo();
@@ -1079,11 +1324,85 @@ document.getElementById("btnVerValores").onclick = () => {
 };
 
 /* =====================================================================
+   9b. ELECCIÓN DE NÚMERO (se guarda en el celular)
+   ===================================================================== */
+const CLAVE_NUMERO = "patadas.numero";
+const pantallaNumero = document.getElementById("pantallaNumero");
+let numeroElegido = 10;
+
+function leerNumeroGuardado() {
+  try {
+    const n = parseInt(localStorage.getItem(CLAVE_NUMERO), 10);
+    return n >= 1 && n <= 15 ? n : null;
+  } catch (_) { return null; }
+}
+function guardarNumero(n) {
+  try { localStorage.setItem(CLAVE_NUMERO, String(n)); } catch (_) {}
+}
+
+// Vista previa: el pateador de espaldas con el número elegido
+function dibujarVistaPrevia() {
+  const lz = document.getElementById("vistaPateador");
+  const w = 170, h = 210, dpr = Math.min(window.devicePixelRatio || 1, 2);
+  lz.width = w * dpr; lz.height = h * dpr;
+  const c = lz.getContext("2d");
+  c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const cielo = c.createLinearGradient(0, 0, 0, h);
+  cielo.addColorStop(0, "#4a9de0"); cielo.addColorStop(0.6, "#cde8f6");
+  c.fillStyle = cielo; c.fillRect(0, 0, w, h);
+  c.fillStyle = "#4c9a3f"; c.fillRect(0, h * 0.72, w, h);
+  c.fillStyle = "#448f38"; c.fillRect(0, h * 0.82, w, h * 0.06);
+  dibujarPateador(c, w / 2, h - 10, 100, numeroElegido, "parado");
+  document.getElementById("nombrePuesto").textContent = `#${numeroElegido} · ${PUESTOS[numeroElegido]}`;
+}
+
+function construirGridNumeros() {
+  const grid = document.getElementById("gridNumeros");
+  grid.innerHTML = "";
+  for (let n = 1; n <= 15; n++) {
+    const b = document.createElement("button");
+    b.id = "numero-" + n;
+    b.textContent = n;
+    if (n === numeroElegido) b.className = "elegido";
+    b.onclick = () => { numeroElegido = n; construirGridNumeros(); dibujarVistaPrevia(); };
+    grid.append(b);
+  }
+}
+
+function abrirEleccionNumero() {
+  numeroElegido = juego.numero;
+  construirGridNumeros();
+  dibujarVistaPrevia();
+  pantallaNumero.classList.remove("oculto");
+  juego.pausa = true;
+}
+
+document.getElementById("btnJugar").onclick = () => {
+  juego.numero = numeroElegido;
+  guardarNumero(numeroElegido);
+  pantallaNumero.classList.add("oculto");
+  juego.pausa = false;
+  ultimo = performance.now();
+};
+document.getElementById("btnCambiarNumero").onclick = () => {
+  panel.classList.add("oculto");
+  abrirEleccionNumero();
+};
+
+/* =====================================================================
    10. BUCLE PRINCIPAL — se repite unas 60 veces por segundo
    ===================================================================== */
 function actualizar(dt) {
   if (juego.estado === "potencia") juego.tBarra += dt;
+  if (juego.estado === "carrera") {
+    juego.tCarrera += dt;
+    if (juego.tCarrera >= CONFIG.duracionCarrera) {
+      const p = juego.patadaPendiente;
+      patear(p.yaw, p.combaNorm);
+    }
+  }
   if (juego.estado === "vuelo") actualizarVuelo(dt);
+  juego.tPatada += dt;
   if (juego.aviso) juego.aviso.t -= dt;
   if (!juego.arrastrando && juego.estado !== "apuntar") juego.alfaTrazo = Math.max(0, juego.alfaTrazo - dt * 1.2);
 
@@ -1113,6 +1432,10 @@ window.addEventListener("resize", ajustarTamano);
 ajustarTamano();
 MODO_ACTUAL.iniciar();
 siguienteTiro();
+// La primera vez (sin número guardado) se elige el número antes de jugar
+const numeroGuardado = leerNumeroGuardado();
+if (numeroGuardado) juego.numero = numeroGuardado;
+else abrirEleccionNumero();
 requestAnimationFrame(bucle);
 </script>
 </body>
